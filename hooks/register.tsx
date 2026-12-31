@@ -1,15 +1,16 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Context, Demo, Life, Live, Region } from '../types'
+import type { Context, Demo, Life, Live, Region, Story } from '../types'
 import { INK, LOOK, PLAIN_LOOK, problems, SCENE } from './look'
-import { coreOf, describe, doing, growthOf, neuronsAt, QUIET, regionOf, REGIONS, short } from './mind'
+import { ageOf, coreOf, describe, doing, growthOf, MOONS, neuronsAt, NEW_STORY, pack, QUIET, regionOf, REGIONS, short, skyOf, storyOf } from './mind'
 import { buildScene } from './scene'
 
 const live = atom({ plugin: 'cortex', key: 'live' } as const, QUIET, { shape: 'live-1' })
 const context = atom({ plugin: 'cortex', key: 'context' } as const, {}, { shape: 'context-1' })
 const life = atom({ plugin: 'cortex', key: 'life' } as const, { xp: 0, since: 0 }, { shape: 'life-1' })
-const demo = atom({ plugin: 'cortex', key: 'demo' } as const, null, { shape: 'demo-1' })
+const story = atom({ plugin: 'cortex', key: 'story' } as const, NEW_STORY, { shape: 'story-1' })
+const demo = atom({ plugin: 'cortex', key: 'demo' } as const, null, { shape: 'demo-2' })
 const readout = atom({ plugin: 'cortex', key: 'readout' } as const, true, { shape: 'readout-1' })
 const stage = atom({ plugin: 'cortex', key: 'stage' } as const, false, { shape: 'stage-1' })
 
@@ -75,6 +76,19 @@ const keep = async ($: EngineInterface, c: { percent?: number | undefined; token
   if (JSON.stringify(next) !== JSON.stringify(await read($, context))) await update($, context, () => next)
 }
 
+/** Adds to this chat's story, which is kept with the chat: a resume brings it back and /clear starts a new one. */
+const tell = ($: EngineInterface, change: (was: Story) => Story): Promise<void> =>
+  quietly($, "keeping the chat's story", () => update($, story, was => change(storyOf(was)), { lasts: 'transcript' }))
+
+/** A chat older than this part of Cortex has no story yet: its turns are counted once, from what it still holds. */
+const recall = ($: EngineInterface): Promise<void> =>
+  quietly($, 'counting the turns so far', async () => {
+    const was = storyOf(await read($, story))
+    if (was.turns > 0 || was.folds > 0) return
+    const turns = (await $.session.messages()).filter(m => m.role === 'user' && m.text !== '' && (m.toolResults ?? []).length === 0).length
+    if (turns > 0) await tell($, now => ({ ...now, turns: Math.max(now.turns, turns) }))
+  })
+
 /** Changes the core in the store. Two chats may write at once, so a write that lost is made again. */
 const grow = async ($: EngineInterface, change: (was: Life) => Life): Promise<Life> => {
   const now = await $.clock.now()
@@ -120,10 +134,11 @@ const openStage = async ($: EngineInterface): Promise<string | undefined> => {
 // A short rehearsal of everything the brain does, but for the one thing that is Claude's to decide.
 const rehearse = async ($: EngineInterface): Promise<void> => {
   const run = ++demoRun
-  const at = (percent: number, l: Partial<Live>): Demo => ({ percent, live: { ...QUIET, ...l } })
+  const at = (percent: number, turns: number, l: Partial<Live>, folds = 0): Demo => ({ percent, story: { turns, folds }, live: { ...QUIET, ...l } })
   const steps: readonly Demo[] = [
-    at(0, {}), at(2, { hum: -1 }), at(6, { hum: 1 }), at(14, { hum: 1, read: 1 }), at(28, { hum: 1, write: 1 }), at(44, { hum: 1, run: 1 }),
-    at(60, { hum: 1, web: 1 }), at(76, { hum: 1, agents: 3 }), at(90, { hum: 2 }), at(100, { hum: 1, read: 1, write: 1, run: 1, web: 1, agents: 4 }), at(100, {}),
+    at(0, 0, {}), at(2, 0, { hum: -1 }), at(6, 1, { hum: 1 }), at(14, 5, { hum: 1, read: 1 }), at(28, 12, { hum: 1, write: 1 }), at(44, 22, { hum: 1, run: 1 }),
+    at(60, 32, { hum: 1, web: 1 }), at(76, 42, { hum: 1, agents: 3 }), at(90, 50, { hum: 2 }), at(100, 60, { hum: 1, read: 1, write: 1, run: 1, web: 1, agents: 4 }), at(100, 62, {}),
+    at(12, 66, {}, 1), at(40, 90, { hum: 1, read: 1 }, 2), at(60, 130, { hum: 1, write: 1 }, 3), at(60, 160, {}, 3),
   ]
   for (const step of steps) {
     if (run !== demoRun) return
@@ -162,6 +177,7 @@ export const register: Register = on => {
       if (problem !== undefined) throw Error(problem)
     })
     await update($, demo, () => null)
+    await recall($)
     await measure($, true)
     await show($)
     return next(e)
@@ -172,10 +188,14 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Compacting folds the chat into a summary: the brain draws in to a seed, then grows again.
+  // Compacting folds the chat into a summary: the brain draws in to a seed, then grows
+  // again, and what was folded away stays in orbit as a memory.
   on('session.compact', async ($, e, next) => {
     const done = await next(e)
-    if (e.agentId === undefined) await measure($, true)
+    if (e.agentId === undefined && e.trigger !== 'precompute' && done.skip === undefined) {
+      await tell($, was => ({ ...was, folds: was.folds + 1 }))
+      await measure($, true)
+    }
     return done
   })
 
@@ -196,6 +216,7 @@ export const register: Register = on => {
     if (e.agentId !== undefined) helpers.delete(e.agentId)
     else {
       isThinking = false
+      await tell($, was => ({ ...was, turns: was.turns + 1 }))
       if (e.reason === 'error') {
         failUntil = (await $.clock.now()) + FAIL_MS
         $.clock.after(FAIL_MS + 50, () => show($))
@@ -258,7 +279,7 @@ export const register: Register = on => {
     try {
       const now = await $.clock.now()
       const after = await grow($, was => (was.done === undefined ? { ...was, done: { at: now, reasons: reasons.slice(0, 2000) } } : was))
-      return { result: `The core is complete. ${describe(await read($, context), after, await read($, live))}` }
+      return { result: `The core is complete. ${describe(await read($, context), after, await read($, live), storyOf(await read($, story)))}` }
     } catch (error) {
       return { deny: `The core could not be completed and is unchanged. ${said(error)}` }
     }
@@ -268,7 +289,7 @@ export const register: Register = on => {
     const word = e.args.trim().toLowerCase()
     if (word === 'demo') {
       $.clock.after(10, () => quietly($, 'the demo', () => rehearse($)))
-      return { text: 'Watch the brain: about half a minute, from an empty chat to a full one. The real figures come back after it.' }
+      return { text: 'Watch the brain: about 45 seconds, from an empty chat to a full one, then on through its compactions into the night. The real figures come back after it.' }
     }
     if (word === 'left') {
       if (await read($, stage)) {
@@ -290,7 +311,7 @@ export const register: Register = on => {
     }
     if (word !== '') return { text: `Cortex does not know "${word}". Use /cortex for how the brain is doing, /cortex demo to see everything it does, /cortex left to move the chat or put it back, or /cortex readout to show or hide the line above the message box.` }
     await measure($, true)
-    return { text: describe(await read($, context), await read($, life), await read($, live)) }
+    return { text: describe(await read($, context), await read($, life), await read($, live), storyOf(await read($, story))) }
   })
 
   on('ui.render', { component: 'Backdrop' }, async ($, e, next) => {
@@ -300,9 +321,12 @@ export const register: Register = on => {
     const now = acting?.live ?? (await read($, live))
     const growth = acting !== null && acting.percent === 0 ? 0.03 : growthOf(acting?.percent ?? (await read($, context)).percent)
     const core = coreOf(await read($, life))
+    const past = acting?.story ?? storyOf(await read($, story))
+    const age = ageOf(past)
+    const moons = Math.min(MOONS, past.folds)
     return (
-      <Shader module="./brain.ts" values={{ grow: growth, core, read: now.read, write: now.write, run: now.run, web: now.web, hum: now.hum, agents: now.agents }}>
-        <Svg source={buildScene(growth, core)} alt={`A glowing brain with ${neuronsAt(growth)} neurons lit, ${doing(now)}, round a small core of gold and violet light`} />
+      <Shader module="./brain.ts" values={{ grow: growth, foldsCore: pack(moons, core), read: now.read, write: now.write, run: now.run, web: now.web, hum: now.hum, agentsAge: pack(now.agents, age) }}>
+        <Svg source={buildScene(growth, core, age, moons)} alt={`A glowing brain with ${neuronsAt(growth)} neurons lit, ${doing(now)}, round a small core of gold and violet light, under a sky at ${skyOf(age)}${moons > 0 ? `, with ${moons} folded ${moons === 1 ? 'memory' : 'memories'} in orbit` : ''}`} />
       </Shader>
     )
   })
@@ -336,12 +360,14 @@ export const register: Register = on => {
     const now = acting?.live ?? (await read($, live))
     const c: Context = acting !== null ? { percent: acting.percent } : await read($, context)
     const core = await read($, life)
+    const past = acting?.story ?? storyOf(await read($, story))
     const color = now.hum < 0 ? INK.gold : now.hum > 1.5 ? INK.red : now.write > 0 ? INK.magenta : now.run > 0 ? INK.amber : now.read > 0 ? INK.teal : now.web > 0 ? INK.blue : INK.violet
     return (
       <Box flexDirection="row" gap={2} alignItems="center">
         <Text mono bold color={color}>{doing(now)}</Text>
         <Text mono color={INK.soft}>{c.percent === undefined ? 'context: waiting' : `context ${c.percent}%${c.tokens !== undefined && c.window !== undefined ? ` (${short(c.tokens)}/${short(c.window)})` : ''}`}</Text>
         <Text mono color={INK.soft}>{`${neuronsAt(growthOf(c.percent))} neurons`}</Text>
+        <Text mono color={INK.soft}>{`${skyOf(ageOf(past))}${past.folds > 0 ? `, ${past.folds} ${past.folds === 1 ? 'memory' : 'memories'}` : ''}`}</Text>
         <Text mono color={INK.gold}>{core.done === undefined ? `core ${Math.round(core.xp)}` : 'core complete'}</Text>
       </Box>
     )

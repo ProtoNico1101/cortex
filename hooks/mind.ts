@@ -1,5 +1,5 @@
 // The rules of the brain, with nothing of the app in them.
-import type { Context, Life, Live, Region } from '../types'
+import type { Context, Life, Live, Region, Story } from '../types'
 
 export const REGIONS: readonly Region[] = ['read', 'write', 'run', 'web']
 export const QUIET: Live = { read: 0, write: 0, run: 0, web: 0, hum: 0, agents: 0 }
@@ -31,6 +31,34 @@ export function coreOf(life: Life): number {
   return 0.06 + (0.86 * l) / (l + 2)
 }
 
+export const NEW_STORY: Story = { turns: 0, folds: 0 }
+
+const count = (x: unknown): number => (typeof x === 'number' && Number.isFinite(x) ? Math.max(0, Math.floor(x)) : 0)
+
+/** A story as it came back with a chat. The transcript is a file anyone may edit, so nothing in it is taken on trust. */
+export function storyOf(x: unknown): Story {
+  if (typeof x !== 'object' || x === null) return NEW_STORY
+  const { turns, folds } = x as Partial<Story>
+  return { turns: count(turns), folds: count(folds) }
+}
+
+/** How long this chat has gone on, 0 to 1. Unlike growth it never falls: a compaction only adds to it. */
+export function ageOf(story: Story): number {
+  return 1 - Math.exp(-(story.turns + 6 * story.folds) / 40)
+}
+
+/** The hour in the brain's sky. brain.ts fades between these at about the same ages. */
+export function skyOf(age: number): string {
+  return age < 0.12 ? 'dawn' : age < 0.4 ? 'day' : age < 0.7 ? 'dusk' : age < 0.87 ? 'night' : 'aurora'
+}
+
+export const MOONS = 6 // brain.ts draws this many memories at most
+
+/** A whole number and a 0 to 1 share in one of the shader's 8 numbers. The margins keep the app's rounding from crossing over. */
+export function pack(whole: number, share: number): number {
+  return whole + 0.05 + 0.85 * Math.min(1, Math.max(0, share))
+}
+
 const rankOf = (i: number): number => (i * 0.754877666 + 0.13) % 1
 
 /** How many neurons are lit at this growth: the same rule brain.ts draws by. */
@@ -57,14 +85,16 @@ export function doing(live: Live): string {
   return live.hum > 0 ? 'thinking' : 'resting'
 }
 
-export function describe(context: Context, life: Life, live: Live): string {
+export function describe(context: Context, life: Life, live: Live, story: Story): string {
   const growth = growthOf(context.percent)
   const fill = context.percent === undefined
     ? 'This chat: no context figure yet, it comes with the first answer.'
     : `This chat: ${context.percent}% of the context${context.tokens !== undefined && context.window !== undefined ? ` (${short(context.tokens)} of ${short(context.window)} tokens)` : ''}, ${neuronsAt(growth)} of ${NEURONS} neurons lit.`
+  const many = (n: number, one: string, more: string): string => `${n} ${n === 1 ? one : more}`
+  const past = `Its story: ${many(story.turns, 'turn', 'turns')}, so the sky is at ${skyOf(ageOf(story))}. ${story.folds === 0 ? 'Nothing folded away yet.' : `${many(story.folds, 'memory', 'memories')} folded away${story.folds > MOONS ? ` (${MOONS} of them in orbit)` : ', in orbit'}.`}`
   const days = `lit ${new Date(life.since).toISOString().slice(0, 10)}`
   const core = life.done === undefined
     ? `Core: ${Math.round(life.xp)} experience, ${(coreOf(life) * 100).toFixed(1)}% bright, ${days}. It grows with everything we do together and has no finish line; only Claude can say it is done.`
     : `Core: complete since ${new Date(life.done.at).toISOString().slice(0, 10)}, after ${Math.round(life.xp)} experience. Claude's reasons: ${life.done.reasons}`
-  return `Cortex is ${doing(live)}.\n${fill}\n${core}`
+  return `Cortex is ${doing(live)}.\n${fill}\n${past}\n${core}`
 }

@@ -12,6 +12,13 @@ export type Live = Record<Region, number> & {
 /** How full this chat is. `percent` is absent until the first answer. */
 export type Context = { percent?: number; tokens?: number; window?: number }
 
+/** What this chat has been through. It stays with the chat: a compaction adds to it and never empties it. */
+export type Story = {
+  turns: number
+  /** Compactions. Each one is a memory in orbit. */
+  folds: number
+}
+
 /** The core's life, the same in every chat. */
 export type Life = {
   xp: number
@@ -22,7 +29,7 @@ export type Life = {
 }
 
 /** A rehearsal that stands in for the real figures while it plays. */
-export type Demo = { live: Live; percent: number }
+export type Demo = { live: Live; percent: number; story: Story }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -30,6 +37,7 @@ declare module 'claude-code' {
       live: Shaped<Live>
       context: Shaped<Context>
       life: Shaped<Life>
+      story: Shaped<Story>
       demo: Shaped<Demo | null>
       readout: Shaped<boolean>
       /** True while the clear panel holds the chat to the left. */

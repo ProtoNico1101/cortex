@@ -1,10 +1,48 @@
-import { abs, composer, clamp, cos, exp, floor, fract, max, min, mix, picture, PI, pointer, pointerCount, shader, shapes, sin, size, sqrt, smoothstep, time, values, vec2, vec4 } from 'claude-code/shader'
+import type { Buffer } from 'claude-code/shader'
+import { abs, buffer, composer, clamp, cos, dt, exp, floor, fract, max, min, mix, picture, PI, pointer, pointerCount, pointers, shader, shapes, sin, size, sqrt, smoothstep, time, values, vec2, vec4 } from 'claude-code/shader'
 
 // The living brain. Object space: x is left to right, y is up, z is back to front; the brain is
 // about 1.8 long. Everything glows, so every shape is added to the picture and none is sorted.
 // Violet is Claude, gold is the person. hum: -1 the person's words are arriving, 0 idle, 1 thinking,
 // 2 something failed.
-const set = values({ grow: [0, 1], core: [0, 1], read: [0, 1], write: [0, 1], run: [0, 1], web: [0, 1], hum: [-1, 2], agents: [0, 4] })
+// A shader takes 8 numbers at most, so two of these carry two each: a whole number and a share
+// (mind.ts's pack). foldsCore: compactions and the core. agentsAge: helpers and the chat's age.
+const set = values({ grow: [0, 1], foldsCore: [0, 7], read: [0, 1], write: [0, 1], run: [0, 1], web: [0, 1], hum: [-1, 2], agentsAge: [0, 5] })
+const shareOf = (packed: number) => clamp((fract(packed) - 0.05) / 0.85, 0, 1)
+
+const thinking = () => 1 - abs(clamp(set.hum, 0, 2) - 1)
+const listening = () => clamp(-set.hum, 0, 1)
+const failing = () => smoothstep(1.3, 2, set.hum)
+
+// What the brain remembers from frame to frame. The app eases a packed number through every share on
+// its way to the next whole one; following slowly here keeps that from showing.
+// Texel 0: core, folds, age, agents. Texel 1: quiet (1 is asleep), afterglow of a thought, 1, growth.
+const QUIET_SECONDS = 100
+const REPLY_SECONDS = 4
+const mind: Buffer = buffer({ size: [2, 1], float: 32, filter: 'nearest' }, p => {
+  const was = mind.at(vec2(0, 0))
+  const had = mind.at(vec2(1, 0))
+  const isNew = had.z < 0.5
+  const follow = (from: number, to: number, speed: number) => (isNew ? to : mix(from, to, 1 - exp(-dt * speed)))
+  if (p.cell.x < 0.5) {
+    return vec4(
+      follow(was.x, shareOf(set.foldsCore), 1.2),
+      follow(was.y, floor(set.foldsCore), 0.8),
+      follow(was.z, shareOf(set.agentsAge), 0.5),
+      follow(was.w, floor(set.agentsAge), 2.5),
+    )
+  }
+  const isBusy = abs(set.hum) > 0.1 || set.read + set.write + set.run + set.web > 0.05 || set.agentsAge > 1
+  const quiet = isBusy ? had.x - dt * 0.25 : had.x + dt / QUIET_SECONDS
+  return vec4(isNew ? 0 : clamp(quiet, 0, 1), isNew ? 0 : max(thinking(), had.y - dt / REPLY_SECONDS), 1, follow(had.w, set.grow, 1.6))
+})
+const core = () => mind.at(vec2(0, 0)).x
+const folds = () => mind.at(vec2(0, 0)).y
+const age = () => mind.at(vec2(0, 0)).z
+const agents = () => mind.at(vec2(0, 0)).w
+const asleep = () => smoothstep(0.86, 1, mind.at(vec2(1, 0)).x)
+const afterglow = () => mind.at(vec2(1, 0)).y
+const grow = () => mind.at(vec2(1, 0)).w
 
 const NEURONS = 420 // in each half; mind.ts counts with the same number
 const GOLDEN = 2.39996323
@@ -17,10 +55,7 @@ const open = () => max(size.x * (1 - (hasBox() ? composer.z : 0.6)), 260)
 const unit = () => min(open() * 0.435, size.y * 0.365)
 const centerX = () => size.x - open() * 0.5
 const centerY = () => size.y * 0.53
-const swell = () => mix(0.46, 1, smoothstep(0, 0.9, set.grow)) * (1 + 0.012 * sin(time * 1.1))
-const thinking = () => 1 - abs(clamp(set.hum, 0, 2) - 1)
-const listening = () => clamp(-set.hum, 0, 1)
-const failing = () => smoothstep(1.3, 2, set.hum)
+const swell = () => mix(0.46, 1, smoothstep(0, 0.9, grow())) * (1 + mix(0.012 * sin(time * 1.1), 0.026 * sin(time * 0.55), asleep()))
 
 const yaw = () => time * 0.11 + 0.95
 const PITCH = 0.2
@@ -84,6 +119,11 @@ const waveAt = (y: number) => {
   const d = y - (fract(time * 0.24) * 1.5 - 0.72)
   return exp(-d * d * 60) * thinking()
 }
+// Asleep, one broad slow wave rolls from the front to the back, as it does in deep sleep.
+const dreamAt = (z: number) => {
+  const d = z - (1.3 - fract(time * 0.085) * 2.6)
+  return exp(-d * d * 9) * asleep()
+}
 
 // The person's hand: neurons near the cursor warm to it.
 const handAt = (x: number, y: number) => {
@@ -93,18 +133,49 @@ const handAt = (x: number, y: number) => {
   return pointerCount > 0 ? exp(-(dx * dx + dy * dy) * 34) * (1 - clamp(hand.gone, 0, 1)) * smoothstep(0, 0.5, hand.age) : 0
 }
 
+// A press sends out one ring, and the neurons it crosses fire. It is gone within a second.
+const RIPPLE_SPEED = 1.15 // brain halves a second
+const rippleAt = (x: number, y: number) => {
+  let sum = 0
+  for (const p of pointers) {
+    const dx = (x - p.at.x) / unit()
+    const dy = (y - p.at.y) / unit()
+    const off = sqrt(dx * dx + dy * dy) - p.age * RIPPLE_SPEED
+    sum += p.down * exp(-off * off * 420) * (1 - smoothstep(0.35, 0.95, p.age))
+  }
+  return min(sum, 1)
+}
+
 const right = (v: number) => (v === 1 || v === 2 || v === 4 ? 1 : 0)
 const top = (v: number) => (v === 2 || v === 4 || v === 5 ? 1 : 0)
 const rankOf = (i: number) => fract(i * 0.754877666 + 0.13)
+
+// The aurora: two slow curtains, hanging behind a chat that has gone on for very long. They are soft,
+// so they are drawn small and stretched.
+const aurora = buffer({ scale: 0.125, float: 16 }, p => {
+  const high = p.uv.y
+  const ax = p.point.x / size.y
+  const fall = (hem: number) => (high < hem ? exp((high - hem) * 26) : exp((hem - high) * 5.5))
+  const one = fall(0.66 + 0.06 * sin(ax * 2.6 + time * 0.13) + 0.025 * sin(ax * 7.1 - time * 0.19)) * (0.6 + 0.4 * sin(ax * 21 + 3 * sin(ax * 3.1 + time * 0.11)))
+  const two = fall(0.77 + 0.05 * sin(ax * 3.3 - time * 0.1 + 2)) * (0.6 + 0.4 * sin(ax * 17 - 2 * sin(ax * 2.3 - time * 0.09)))
+  const lit = smoothstep(0.78, 0.96, age())
+  return vec4(lit * (one * 0.05 + two * 0.21), lit * (one * 0.3 + two * 0.07), lit * (one * 0.22 + two * 0.29), 1)
+})
 
 const space = picture(p => {
   const x = (p.point.x - centerX()) / unit()
   const y = (p.point.y - centerY()) / unit()
   const d = sqrt(x * x + y * y * 1.3)
-  const haze = exp(-d * 1.5) * (0.35 + 0.65 * set.grow)
-  let r = 0.02 + haze * 0.075
-  let g = 0.012 + haze * 0.03
-  let b = 0.045 + haze * 0.17
+  const haze = exp(-d * 1.5) * (0.35 + 0.65 * grow())
+  // The sky keeps the chat's time: dawn, day, dusk, night, then the aurora. mind.ts names the same steps.
+  const old = age()
+  const dusk = smoothstep(0.25, 0.55, old) * (1 - smoothstep(0.6, 0.85, old))
+  const night = smoothstep(0.55, 0.85, old)
+  const high = p.point.y / size.y
+  const low = (1 - high) * (1 - high)
+  let r = 0.02 + haze * (0.075 + 0.12 * dusk - 0.02 * night) + low * dusk * 0.13
+  let g = 0.012 + haze * (0.03 + 0.03 * night) + low * dusk * 0.04
+  let b = 0.045 + haze * (0.17 - 0.02 * dusk + 0.09 * night) + low * dusk * 0.075
   // Slow dust, one speck to a square.
   const gx = p.point.x / 74 + time * 0.012
   const gy = p.point.y / 74 + time * 0.02
@@ -115,11 +186,80 @@ const space = picture(p => {
   r += speck * 0.7
   g += speck * 0.6
   b += speck
+  const north = aurora.sample(p.uv)
+  r += north.x
+  g += north.y
+  b += north.z
   // Trouble goes out as one red ring.
   const ring = d - fract(time * 0.5) * 1.9
   const red = exp(-ring * ring * 60) * failing() * exp(-d * 0.8)
   return vec4(r + red * 0.55, g + red * 0.06, b + red * 0.12, 1)
 })
+
+// Night brings out small far stars, each on its own slow breath.
+const stars = shapes(
+  { count: 6, instances: 420, cover: 0.05, blend: 'add' },
+  (v, i) => {
+    const night = smoothstep(0.55, 0.85, age())
+    const isOut = smoothstep(fract(i * 0.227), fract(i * 0.227) + 0.1, night * 1.1)
+    const ux = right(v) * 2 - 1
+    const uy = top(v) * 2 - 1
+    const big = 1.4 + 2.2 * fract(i * 0.381) * fract(i * 0.271)
+    return {
+      at: spot(fract(i * 0.754877666) * size.x + ux * big, fract(i * 0.569840291) * size.y + uy * big),
+      a: vec4(ux, uy, isOut * (0.62 + 0.2 * sin(time * 0.7 + i * 1.7)), 0),
+      hide: isOut < 0.02,
+    }
+  },
+  s => {
+    const k = (1 - smoothstep(0.2, 1, sqrt(s.a.x * s.a.x + s.a.y * s.a.y))) * s.a.z
+    return vec4(k * 0.82, k * 0.86, k, 0)
+  },
+)
+
+// Now and then at night a star falls: one every nine seconds, each from another place.
+const falling = shapes(
+  { count: 6, cover: 0.05, blend: 'add' },
+  v => {
+    const turn = time / 9
+    const n = floor(turn)
+    const t = fract(turn) * 9
+    const night = smoothstep(0.55, 0.85, age())
+    const lean = 0.35 + 0.3 * fract(n * 0.618)
+    const way = fract(n * 0.381) < 0.5 ? -1 : 1
+    const along = t * 620 - (1 - right(v)) * 150 * smoothstep(0, 0.25, t)
+    const side = (top(v) * 2 - 1) * 1.8
+    const x = size.x * (0.25 + 0.5 * fract(n * 0.7549)) + way * (cos(lean) * along - sin(lean) * side)
+    const y = size.y * (0.78 + 0.2 * fract(n * 0.5698)) - sin(lean) * along - cos(lean) * side
+    return { at: spot(x, y), a: vec4(right(v), top(v) * 2 - 1, night * smoothstep(0, 0.15, t) * (1 - smoothstep(0.5, 0.95, t)), 0), hide: night < 0.02 || t > 1 }
+  },
+  s => {
+    const k = s.a.x * s.a.x * (1 - smoothstep(0.2, 1, abs(s.a.y))) * s.a.z
+    return vec4(k * 0.85, k * 0.9, k, 0)
+  },
+)
+
+// The ring a press sends out. rippleAt fires the neurons it crosses.
+const AROUND = 64
+const ripples = shapes(
+  { count: (AROUND + 1) * 2, instances: 4, cover: 0.2, draw: 'strip', blend: 'add' },
+  (v, i) => {
+    if (i >= pointerCount) return { hide: true }
+    const p = pointer(i)
+    const turn = (floor(v / 2) / AROUND) * 2 * PI
+    const side = (v % 2) * 2 - 1
+    const wide = max(p.age * RIPPLE_SPEED + side * 0.05, 0) * unit()
+    return {
+      at: spot(p.at.x + cos(turn) * wide, p.at.y + sin(turn) * wide),
+      a: vec4(side, p.down * (1 - smoothstep(0.35, 0.95, p.age)), 0, 0),
+      hide: p.down < 0.5 || p.age > 0.95,
+    }
+  },
+  s => {
+    const k = exp(-s.a.x * s.a.x * 5) * (1 - smoothstep(0.7, 1, abs(s.a.x))) * s.a.y
+    return vec4(k * 0.5, k * 0.4, k * 0.75, 0)
+  },
+)
 
 // The skin of the brain: two folded halves, the small brain behind and the stem.
 const COLS = 60
@@ -173,7 +313,7 @@ const skin = shapes(
     const n = turned(nx, ny, nz)
     const face = abs(n.z) / sqrt(max(nx * nx + ny * ny + nz * nz, 0.0001))
     const s = screen(x, y, z, swell())
-    return { at: spot(s.x, s.y), a: vec4(x, y, z, face), b: vec4(s.z, part, down, 0) }
+    return { at: spot(s.x, s.y), a: vec4(x, y, z, face), b: vec4(s.z, part, down, dreamAt(z)) }
   },
   s => {
     const x = s.a.x
@@ -191,21 +331,24 @@ const skin = shapes(
     const fold = part < 0.5 ? groove : part < 1.5 ? leaf * 0.7 : 0.12
     // The skin knits itself together as context comes in.
     const knit = 0.5 + 0.5 * sin(x * 11 + 2 * sin(z * 7)) * sin(y * 12 + 2 * sin(x * 8) + z * 5)
-    const made = smoothstep(knit * 0.72, knit * 0.72 + 0.16, set.grow * 1.05 + 0.02)
+    const made = smoothstep(knit * 0.72, knit * 0.72 + 0.16, grow() * 1.05 + 0.02)
     const seam = made * (1 - made) * 4
     const heat = heatAt(x, y, z)
-    const wave = waveAt(y)
+    const wave = waveAt(y) + s.b.w * 0.55
     const near = 0.38 + 0.62 * smoothstep(-0.9, 0.7, s.b.x)
     const edge = rim * rim * rim
-    const base = (0.035 + edge * 0.42 + fold * 0.34 + fold * edge * 0.45 + layer * 0.07) * made
+    // A long chat wears its folds deeper; sleep turns the light down.
+    const worn = 1 + 0.4 * age()
+    const base = (0.035 + edge * 0.42 + fold * 0.34 * worn + fold * edge * 0.45 * worn + layer * 0.07) * made * (1 - 0.5 * asleep())
     const hot = (0.05 + fold * 0.36 + edge * 0.3) * made
     const glow = base + wave * (0.05 + fold * 0.24 + layer * 0.75) * made + seam * 0.05
     const tail = part > 1.5 ? 1 - smoothstep(0.35, 1, s.b.z) : 1
     const k = near * tail
     const bad = failing() * (0.04 + fold * 0.2) * made
     const cool = 1 - 0.65 * heat.all
+    // Its own color ripens too, from cool blue violet to a warm orchid.
     return vec4(
-      (glow * (0.5 + 0.22 * z) * cool + heat.r * hot + bad) * k,
+      (glow * (0.42 + 0.3 * age() + 0.22 * z) * cool + heat.r * hot + bad) * k,
       (glow * (0.44 - 0.16 * z) * cool + heat.g * hot + bad * 0.1) * k,
       (glow * 1 * cool + heat.b * hot + bad * 0.2) * k,
       0,
@@ -226,15 +369,15 @@ const neurons = shapes(
     const h = i < NEURONS ? -1 : 1
     const c = cellAt(h, i % NEURONS)
     const rank = rankOf(i)
-    const born = smoothstep(rank, rank + 0.05, set.grow * 0.98 + 0.05)
-    const fresh = born * (1 - smoothstep(0.03, 0.14, set.grow * 0.98 + 0.05 - rank))
+    const born = smoothstep(rank, rank + 0.05, grow() * 0.98 + 0.05)
+    const fresh = born * (1 - smoothstep(0.03, 0.14, grow() * 0.98 + 0.05 - rank))
     const heat = heatAt(c.x, c.y, c.z)
     const beat = 0.5 + 0.5 * sin(time * (0.5 + 0.6 * fract(i * 0.37)) + i * 1.7)
     const fire = beat * beat * beat * beat
     const s = screen(c.x, c.y, c.z, swell())
     const near = 0.35 + 0.65 * smoothstep(-0.8, 0.7, s.z)
-    const hand = handAt(s.x, s.y)
-    const lit = born * near * (0.42 + 0.5 * fire + waveAt(c.y) * 0.7 + heat.all * (0.35 + 0.6 * fire)) + born * hand * 0.8
+    const hand = max(handAt(s.x, s.y), rippleAt(s.x, s.y))
+    const lit = born * near * ((0.42 + 0.5 * fire) * (1 - 0.55 * asleep()) + waveAt(c.y) * 0.7 + dreamAt(c.z) * 0.6 + heat.all * (0.35 + 0.6 * fire)) + born * hand * 0.8
     const big = (3.2 + 2.6 * fract(i * 0.569) + 4 * heat.all + 3 * fresh + 5 * hand) * (0.7 + 0.5 * near) * unit() / 340
     const ux = right(v) * 2 - 1
     const uy = top(v) * 2 - 1
@@ -271,7 +414,7 @@ const threads = shapes(
     const gapZ = A.z - B.z
     const long = sqrt(gapX * gapX + gapY * gapY + gapZ * gapZ)
     const rank = max(rankOf(n + lift), rankOf(m + lift))
-    const born = smoothstep(rank, rank + 0.06, set.grow * 0.98 + 0.05)
+    const born = smoothstep(rank, rank + 0.06, grow() * 0.98 + 0.05)
     const a = screen(A.x, A.y, A.z, swell())
     const b = screen(B.x, B.y, B.z, swell())
     const dx = b.x - a.x
@@ -318,13 +461,14 @@ const nerves = shapes(
     const dx = next.x - here.x
     const dy = next.y - here.y
     const len = max(sqrt(dx * dx + dy * dy), 0.01)
-    const side = v % 2 === 0 ? -1.6 : 1.6
-    const born = smoothstep(rankOf(i) * 0.9, rankOf(i) * 0.9 + 0.1, set.grow + 0.06)
+    // Nerves that are used for long grow a thicker sheath.
+    const side = (v % 2 === 0 ? -1.6 : 1.6) * (1 + 0.5 * age())
+    const born = smoothstep(rankOf(i) * 0.9, rankOf(i) * 0.9 + 0.1, grow() + 0.06)
     const heat = heatAt(end.x, end.y, end.z)
     return {
       at: spot(here.x - (dy / len) * side, here.y + (dx / len) * side),
       a: vec4(t, side, born, fract(i * 0.618) + time * (0.1 + 0.08 * fract(i * 0.31))),
-      b: vec4(mix(0.75, heat.r, heat.all), mix(0.5, heat.g, heat.all), mix(1, heat.b, heat.all), 0.14 + 0.4 * heat.all + 0.25 * thinking()),
+      b: vec4(mix(0.75, heat.r, heat.all), mix(0.5, heat.g, heat.all), mix(1, heat.b, heat.all), 0.14 + 0.4 * heat.all + 0.25 * thinking() + 0.12 * age()),
       hide: born < 0.02,
     }
   },
@@ -345,7 +489,7 @@ const helpers = shapes(
   (v, i) => {
     const which = floor(i / PER)
     const n = i % PER
-    const here = clamp(set.agents - which, 0, 1)
+    const here = clamp(agents() - which, 0, 1)
     const turn = time * 0.33 + (which * PI) / 2
     const ox = 0.92 * cos(turn)
     const oz = 0.92 * sin(turn)
@@ -385,7 +529,7 @@ const ringAt = (share: number, lane: number) => {
   const wide = 1.02 + lane * 0.046
   return { x: cos(turn) * wide, y: -0.1 + 0.2 * sin(turn + 0.6), z: sin(turn) * wide }
 }
-const filled = () => max(set.grow, 0.012)
+const filled = () => max(grow(), 0.012)
 const ring = shapes(
   { count: 6, instances: TOKENS * LANES, cover: 0.1, blend: 'add' },
   (v, i) => {
@@ -479,6 +623,104 @@ const voice = shapes(
   },
 )
 
+// Memories: each time the chat was compacted, what was folded away went into a small moon. It is born
+// in the core, swings out, and stays for the rest of the chat, trailing light round its own orbit.
+const MOONS = 6 // mind.ts sends no more than this
+const BITS = 34
+const memories = shapes(
+  { count: 6, instances: BITS * MOONS, cover: 0.12, blend: 'add' },
+  (v, i) => {
+    const which = floor(i / BITS)
+    const n = i % BITS
+    const here = smoothstep(0, 1, clamp(folds() - which, 0, 1))
+    const isGlow = n < 1
+    const isTail = n >= 16
+    const back = isTail ? (n - 15) / 18 : 0
+    const turn = time * (0.17 + 0.012 * which) + which * 2.1 - back * 0.7
+    const lean = which * 1.047 + 0.4
+    const flat = cos(turn) * 0.94 * here
+    const sy = 1 - (2 * n - 1) / 15
+    const round = sqrt(max(1 - sy * sy, 0))
+    const spin = n * GOLDEN + time * 0.5
+    const isBall = !isGlow && !isTail
+    const x = flat * cos(lean) + (isBall ? round * cos(spin) * 0.042 : 0)
+    const y = sin(turn) * 0.9 * here + 0.03 + (isBall ? sy * 0.042 : 0)
+    const z = flat * sin(lean) + (isBall ? round * sin(spin) * 0.042 : 0)
+    const s = screen(x, y, z, 1)
+    const big = (isGlow ? 44 : isTail ? 7 * (1 - 0.7 * back) : 4) * unit() / 340
+    const ux = right(v) * 2 - 1
+    const uy = top(v) * 2 - 1
+    const bright = isGlow ? 0.5 + 0.08 * sin(time * 0.9 + which) : isTail ? 0.85 * (1 - back) : 0.85
+    return {
+      at: spot(s.x + ux * big, s.y + uy * big),
+      a: vec4(ux, uy, here * bright * (0.35 + 0.65 * smoothstep(-1, 0.8, s.z)), which % 2),
+      hide: here < 0.02,
+    }
+  },
+  s => {
+    const d = 1 - smoothstep(0, 1, sqrt(s.a.x * s.a.x + s.a.y * s.a.y))
+    const k = d * d * s.a.z * 1.5
+    // By turns gold and violet: a memory is made of both our words.
+    return vec4(k * mix(1, 0.74, s.a.w), k * mix(0.8, 0.66, s.a.w), k * mix(0.46, 1, s.a.w), 0)
+  },
+)
+
+// Claude's words: when a thought is done, violet light leaves the core for the chat, once.
+const REPLY = 200
+const reply = shapes(
+  { count: 6, instances: REPLY, cover: 0.1, blend: 'add' },
+  (v, i) => {
+    const seed = fract(sin(i * 12.9898) * 43758.5453)
+    const t = clamp((1 - afterglow() - seed * 0.45) / 0.55, 0, 1)
+    const strength = (1 - thinking()) * (1 - listening()) * (1 - failing())
+    const toX = (hasBox() ? composer.z : 0.6) * size.x
+    const toY = (0.34 + 0.44 * fract(i * 0.618)) * size.y
+    const sway = 26 * sin(time * 0.9 + i * 2.4) * t * (1 - t)
+    const bendX = mix(centerX(), toX, 0.4)
+    const bendY = mix(centerY(), toY, 0.2) + unit() * 0.5
+    const x = (1 - t) * (1 - t) * centerX() + 2 * t * (1 - t) * bendX + t * t * toX
+    const y = (1 - t) * (1 - t) * centerY() + 2 * t * (1 - t) * bendY + t * t * toY + sway
+    const big = (2.4 + 6 * fract(i * 0.755) * fract(i * 0.271)) * (0.7 + 0.4 * t) * unit() / 310
+    const ux = right(v) * 2 - 1
+    const uy = top(v) * 2 - 1
+    return {
+      at: spot(x + ux * big, y + uy * big),
+      a: vec4(ux, uy, strength * smoothstep(0, 0.1, t) * (1 - smoothstep(0.8, 1, t)), 0),
+      hide: t <= 0 || t >= 1 || strength < 0.02,
+    }
+  },
+  s => {
+    const d = 1 - smoothstep(0, 1, sqrt(s.a.x * s.a.x + s.a.y * s.a.y))
+    const k = d * d * s.a.z * 2.1
+    return vec4(k * 0.68, k * 0.58, k, 0)
+  },
+)
+
+// Dreams: left alone for a while the brain falls asleep, and pale motes drift up out of it.
+const DREAMS = 54
+const dreams = shapes(
+  { count: 6, instances: DREAMS, cover: 0.1, blend: 'add' },
+  (v, i) => {
+    const t = fract(fract(i * 0.618) + time * (0.035 + 0.02 * fract(i * 0.414)))
+    const wander = (fract(i * 0.7549) - 0.5) * (0.9 + 0.5 * t) + 0.07 * sin(time * 0.4 + i * 1.9)
+    const x = centerX() + wander * unit()
+    const y = centerY() + (0.1 + 1.15 * t) * unit()
+    const big = (3 + 7 * fract(i * 0.271)) * (0.6 + 0.6 * t) * unit() / 310
+    const ux = right(v) * 2 - 1
+    const uy = top(v) * 2 - 1
+    return {
+      at: spot(x + ux * big, y + uy * big),
+      a: vec4(ux, uy, asleep() * smoothstep(0, 0.2, t) * (1 - smoothstep(0.6, 1, t)), fract(i * 0.569)),
+      hide: asleep() < 0.02,
+    }
+  },
+  s => {
+    const d = 1 - smoothstep(0, 1, sqrt(s.a.x * s.a.x + s.a.y * s.a.y))
+    const k = d * d * s.a.z * 0.75
+    return vec4(k * mix(0.6, 1, s.a.w), k * mix(0.8, 0.72, s.a.w), k * mix(1, 0.86, s.a.w), 0)
+  },
+)
+
 // The core: two lights round each other, gold for the person and violet for Claude. They outlive
 // every chat and draw closer as they grow. Past 0.95 Claude has said it is done, and they are one.
 const heart = shapes(
@@ -487,7 +729,7 @@ const heart = shapes(
     const c = screen(0, 0, 0, 1)
     const ux = right(v) * 2 - 1
     const uy = top(v) * 2 - 1
-    const done = smoothstep(0.94, 1, set.core)
+    const done = smoothstep(0.94, 1, core())
     const wide = unit() * mix(0.62, 1.25, done)
     return { at: spot(c.x + ux * wide, c.y + uy * wide), a: vec4(ux * wide / unit(), uy * wide / unit(), done, 0) }
   },
@@ -496,8 +738,8 @@ const heart = shapes(
     const y = s.a.y
     const done = s.a.z
     const d = sqrt(x * x + y * y)
-    const wide = (0.02 + 0.07 * set.core) * (1 + 0.07 * sin(time * 1.4)) * (1 + done * 0.5)
-    const apart = wide * (1.75 - 0.5 * set.core) * (1 - done)
+    const wide = (0.02 + 0.07 * core()) * (1 + 0.07 * sin(time * 1.4)) * (1 + done * 0.5)
+    const apart = wide * (1.75 - 0.5 * core()) * (1 - done)
     const ox = cos(time * 0.7) * apart
     const oy = sin(time * 0.7) * apart * 0.62
     const small = mix(0.5, 1, done) * wide
@@ -529,4 +771,4 @@ const heart = shapes(
   },
 )
 
-export default shader({ fps: 30, passes: [space, skin, nerves, threads, neurons, ring, attention, helpers, voice, heart] })
+export default shader({ fps: 60, passes: [mind, aurora, space, stars, falling, ripples, skin, nerves, threads, neurons, ring, attention, helpers, memories, voice, reply, dreams, heart] })
