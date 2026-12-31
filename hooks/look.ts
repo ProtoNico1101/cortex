@@ -5,7 +5,7 @@ import { makeColors } from './make-colors.js'
 
 export const SCENE = 'cortex'
 export const INK = {
-  violet: '#a493ff', gold: '#ffc861', teal: '#35e6cf', magenta: '#ff5fc4', amber: '#ffab45', blue: '#6fa8ff', red: '#ff6b7a',
+  violet: '#a493ff', gold: '#ffc861', teal: '#35e6cf', magenta: '#ff5fc4', amber: '#ffab45', blue: '#4db8ff', red: '#ff6b7a',
   text: '#ece8ff', soft: '#b9b2dc', dim: '#8f87b8', line: '#3a3168', panel: '#0a0719',
 } as const
 
