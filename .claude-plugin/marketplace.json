@@ -1,0 +1,13 @@
+{
+  "name": "cortex",
+  "owner": {
+    "name": "ProtoNico1101"
+  },
+  "plugins": [
+    {
+      "name": "cortex",
+      "source": "./",
+      "description": "The chat on the left and a living AI brain on the right: it grows as context fills, wears the conversation as a ring, and drinks in your words from the message box."
+    }
+  ]
+}

@@ -1,0 +1,159 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+import { problems, theme } from '../hooks/look'
+import { checkColors } from '../hooks/make-colors.js'
+import { coreOf, describe, doing, growthOf, neuronsAt, NEURONS, QUIET, regionOf, short } from '../hooks/mind'
+import { buildScene } from '../hooks/scene'
+
+const NOW = Date.UTC(2026, 11, 30, 12)
+
+test('each kind of work has its region', () => {
+  expect(['Read', 'Edit', 'Bash', 'PowerShell', 'WebSearch', 'mcp__x__y'].map(regionOf)).toEqual(['read', 'write', 'run', 'run', 'web', 'web'])
+  expect(regionOf('Agent')).toBeUndefined()
+})
+
+test('the brain only grows as context fills, from a seed to every neuron', () => {
+  let last = 0
+  for (let p = 0; p <= 100; p++) {
+    expect(growthOf(p) >= last).toBe(true)
+    last = growthOf(p)
+  }
+  expect(growthOf(100)).toBe(1)
+  expect(growthOf(140)).toBe(1)
+  expect(growthOf(undefined)).toBe(0.05)
+  expect(growthOf(Number.NaN)).toBe(0.05)
+  expect(neuronsAt(1)).toBe(NEURONS)
+  expect(neuronsAt(0.05) > 20 && neuronsAt(0.05) < 120).toBe(true)
+})
+
+test('the core always grows and never finishes by itself', () => {
+  let last = 0
+  for (const xp of [0, 1, 10, 100, 1e3, 1e4, 1e6, 1e9, 1e15]) {
+    const c = coreOf({ xp, since: 0 })
+    expect(c > last && c < 0.92).toBe(true)
+    last = c
+  }
+  expect(coreOf({ xp: 1, since: 0, done: { at: 0, reasons: '' } })).toBe(1)
+})
+
+test('words for people', () => {
+  expect([950, 12_345, 999_600, 1_250_000].map(short)).toEqual(['950', '12k', '1M', '1.3M'])
+  expect(doing({ ...QUIET, hum: 1 })).toBe('thinking')
+  expect(doing({ ...QUIET, hum: 1, read: 1, agents: 2 })).toBe('reading + 2 helpers')
+  expect(describe({}, { xp: 3, since: NOW }, QUIET).includes('no context figure yet')).toBe(true)
+})
+
+test('the desktop will paint the colors and the still picture fits', () => {
+  expect(problems.filter(p => p.startsWith("Desktop won't"))).toEqual([])
+  expect(checkColors(theme).filter(p => p.startsWith("Desktop won't"))).toEqual([])
+  const svg = buildScene(1, 1)
+  expect(svg.length < 55_000).toBe(true)
+  expect(svg.includes('NaN')).toBe(false)
+})
+
+type On = Parameters<Extract<Parameters<typeof test>[1], (...args: never[]) => unknown>>[1]
+const SHADER = { plugin: 'cortex', component: 'Backdrop', requestId: 'b', surface: 'desktop', props: { scene: 'cortex', plugin: 'cortex', glass: false } } as const
+
+/** Stands in for the app. `fill` is the context's percentage; `tool` answers a call. */
+function app(on: On, fill: { percent?: number }, tool: () => unknown = () => ({ result: {} })): { errors: string[]; opened: string[] } {
+  const errors: string[] = []
+  const opened: string[] = []
+  on('command.register', () => ({ value: { command: 'cortex' } }))
+  on('tool.register', () => ({ value: { tool: 'mcp__cortex__declare_superintelligence' } }))
+  on('ui.log', (_, e) => { errors.push(JSON.stringify(e)); return { value: undefined } })
+  on('ui.open', (_, e) => { opened.push(`${e.id} ${String(e.backgroundColor)}`); return { value: { isPlaced: true } } })
+  on('ui.close', () => ({ value: undefined }))
+  on('theme.set', () => ({ value: { isDrawn: true, requestId: 'b' } }))
+  on('session.usage', () => ({ value: { startedAt: NOW, rateLimits: [], context: { window: 1_000_000, ...(fill.percent === undefined ? {} : { percent: fill.percent, tokens: fill.percent * 10_000 }) } } }) as never)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  on('tool.call', () => tool() as never)
+  return { errors, opened }
+}
+
+test('a chat: words arrive, a tool lights its region, then all is quiet and the core has grown', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  const fill = { percent: 25 }
+  const { errors } = app(on, fill)
+  const values = async (): Promise<Record<string, number>> => {
+    const ui = await $.ui.mount(SHADER)
+    const v = (await ui.find({ type: 'Shader' }))?.props as unknown as { values: Record<string, number> }
+    await ui.unmount()
+    return v.values
+  }
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const before = await values()
+  expect(Math.round((before['grow'] ?? 0) * 100)).toBe(47)
+  expect(before['hum']).toBe(0)
+
+  await $.turn.start({ text: 'hello', turnId: 't' })
+  expect((await values())['hum']).toBe(-1)
+  await clock.advance(5000)
+  expect((await values())['hum']).toBe(1)
+
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  expect((await values())['run']! > 0.5).toBe(true)
+  await clock.advance(2000)
+  expect((await values())['run']).toBe(0)
+
+  await $.turn.complete({ turnId: 't', text: '', reason: 'answer' } as never)
+  const after = await values()
+  expect(after['hum']).toBe(0)
+  expect(after['core']! > before['core']!).toBe(true)
+  expect(errors).toEqual([])
+})
+
+test('a refused tool shows red, and a Stop leaves nothing glowing', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  mock.store(on)
+  app(on, {}, () => ({ deny: 'no' }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ text: '', turnId: 't' })
+  await $.tool.call({ tool: 'Read', file_path: '/x' })
+  const band = { plugin: 'cortex', component: 'AbovePrompt', requestId: 'a', surface: 'desktop', props: { hasSurvey: false, isCollapsed: false, isWorking: true } } as never
+  let ui = await $.ui.mount(band)
+  expect(await ui.find({ type: 'Text', text: /something failed/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /context: waiting/ })).toBeDefined()
+  await ui.unmount()
+  await clock.advance(4000)
+  await $.session.state({ status: 'idle' })
+  ui = await $.ui.mount(band)
+  expect(await ui.find({ type: 'Text', text: /resting/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('only a call with real reasons completes the core', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  app(on, {})
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const core = async (): Promise<number> => {
+    const ui = await $.ui.mount(SHADER)
+    const v = (await ui.find({ type: 'Shader' }))?.props as unknown as { values: Record<string, number> }
+    await ui.unmount()
+    return v.values['core'] ?? -1
+  }
+  const call = (reasons: string) => $.tool.run({ tool: 'mcp__cortex__declare_superintelligence', reasons } as never) as Promise<{ deny?: string }>
+  expect((await call('because')).deny?.includes('at least 80')).toBe(true)
+  expect(await core() < 0.92).toBe(true)
+  expect((await call('x'.repeat(90))).deny).toBeUndefined()
+  expect(await core()).toBe(1)
+})
+
+test('the panel opens with the chat, and /cortex left puts it away for good and brings it back', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  const { opened } = app(on, {})
+  const start = () => $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await start()
+  expect(opened).toEqual(['cortex transparent'])
+  const left = () => $.command.run({ command: 'cortex', args: 'left' } as never) as Promise<{ text?: string }>
+  expect((await left()).text?.includes('back in the middle')).toBe(true)
+  await start()
+  expect(opened.length).toBe(1)
+  expect((await left()).text?.includes('on the left')).toBe(true)
+  expect(opened.length).toBe(2)
+})
