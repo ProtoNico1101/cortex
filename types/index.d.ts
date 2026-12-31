@@ -12,6 +12,14 @@ export type Live = Record<Region, number> & {
 /** How full this chat is. `percent` is absent until the first answer. */
 export type Context = { percent?: number; tokens?: number; window?: number }
 
+/** One usage window of the person's plan. */
+export type Limit = {
+  percent: number
+  /** Milliseconds since the epoch. */
+  resetsAt?: number
+}
+export type Limits = { five?: Limit; week?: Limit }
+
 /** What this chat has been through. It stays with the chat: a compaction adds to it and never empties it. */
 export type Story = {
   turns: number
@@ -40,8 +48,9 @@ declare module 'claude-code' {
       story: Shaped<Story>
       demo: Shaped<Demo | null>
       readout: Shaped<boolean>
-      /** True while the clear panel holds the chat to the left. */
-      stage: Shaped<boolean>
+      limits: Shaped<Limits>
+      /** The time the bar counts down from, moved on once a minute. */
+      minute: Shaped<number>
     }
   }
 }

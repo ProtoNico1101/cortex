@@ -1,9 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Context, Demo, Life, Live, Region, Story } from '../types'
+import type { Context, Demo, Life, Limit, Limits, Live, Region, Story } from '../types'
 import { INK, LOOK, PLAIN_LOOK, problems, SCENE } from './look'
-import { ageOf, coreOf, describe, doing, growthOf, MOONS, neuronsAt, NEW_STORY, pack, QUIET, regionOf, REGIONS, short, skyOf, storyOf } from './mind'
+import { ageOf, untilOf, limitsOf, coreOf, describe, doing, growthOf, MOONS, neuronsAt, NEW_STORY, pack, QUIET, regionOf, REGIONS, short, skyOf, storyOf } from './mind'
 import { buildScene } from './scene'
 
 const live = atom({ plugin: 'cortex', key: 'live' } as const, QUIET, { shape: 'live-1' })
@@ -12,10 +12,8 @@ const life = atom({ plugin: 'cortex', key: 'life' } as const, { xp: 0, since: 0 
 const story = atom({ plugin: 'cortex', key: 'story' } as const, NEW_STORY, { shape: 'story-1' })
 const demo = atom({ plugin: 'cortex', key: 'demo' } as const, null, { shape: 'demo-2' })
 const readout = atom({ plugin: 'cortex', key: 'readout' } as const, true, { shape: 'readout-1' })
-const stage = atom({ plugin: 'cortex', key: 'stage' } as const, false, { shape: 'stage-1' })
-
-const PANE = 'cortex' // a clear panel: it moves the chat left, and the brain shows through it
-const COLUMNS = 90
+const limits = atom({ plugin: 'cortex', key: 'limits' } as const, {}, { shape: 'limits-1' })
+const minute = atom({ plugin: 'cortex', key: 'minute' } as const, 0, { shape: 'minute-1' })
 
 const LIFE = 'life-1' // the store's name for the core, shared by every chat
 const HOLD_MS = 1500 // a region glows on this long, so that a quick read is seen
@@ -36,6 +34,7 @@ let failUntil = 0
 let measuredAt = 0
 let owed = 0 // experience not yet in the store
 let demoRun = 0
+let isTicking = false
 
 /** Nothing here may break a turn: a failure is written to the debug log, whole. */
 const quietly = async ($: EngineInterface, what: string, work: () => Promise<unknown>): Promise<void> => {
@@ -63,7 +62,8 @@ const measure = ($: EngineInterface, isForced = false): Promise<void> =>
     const now = await $.clock.now()
     if (!isForced && now - measuredAt < MEASURE_MS) return
     measuredAt = now
-    const { context: c } = await $.session.usage()
+    const { context: c, rateLimits } = await $.session.usage()
+    await keepLimits($, rateLimits)
     await keep($, { percent: c.percent, tokens: c.tokens, window: c.window })
   })
 
@@ -74,6 +74,12 @@ const keep = async ($: EngineInterface, c: { percent?: number | undefined; token
     ...(c.window === undefined ? {} : { window: c.window }),
   }
   if (JSON.stringify(next) !== JSON.stringify(await read($, context))) await update($, context, () => next)
+}
+
+/** An empty list is a session with no reading yet, so it never wipes one that was seen. */
+const keepLimits = async ($: EngineInterface, given: Parameters<typeof limitsOf>[0]): Promise<void> => {
+  const next: Limits = { ...(await read($, limits)), ...limitsOf(given) }
+  if (JSON.stringify(next) !== JSON.stringify(await read($, limits))) await update($, limits, () => next)
 }
 
 /** Adds to this chat's story, which is kept with the chat: a resume brings it back and /clear starts a new one. */
@@ -120,17 +126,6 @@ const applyLook = async ($: EngineInterface): Promise<void> => {
   }
 }
 
-const openStage = async ($: EngineInterface): Promise<string | undefined> => {
-  try {
-    const got = await $.ui.open({ id: PANE, title: 'Cortex', columns: COLUMNS, backgroundColor: 'transparent' })
-    await update($, stage, () => got.isPlaced)
-    return got.isPlaced ? undefined : `no room for the panel here (${got.reason ?? 'no reason given'})`
-  } catch (error) {
-    await update($, stage, () => false)
-    return said(error)
-  }
-}
-
 // A short rehearsal of everything the brain does, but for the one thing that is Claude's to decide.
 const rehearse = async ($: EngineInterface): Promise<void> => {
   const run = ++demoRun
@@ -152,7 +147,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await applyLook($)
     await quietly($, 'adding the /cortex command', () =>
-      $.command.register({ name: 'cortex', description: 'The brain: how it is doing', argumentHint: '[demo | left | readout]' }))
+      $.command.register({ name: 'cortex', description: 'The brain: how it is doing', argumentHint: '[demo | readout]' }))
     await quietly($, 'adding the tool that completes the core', () =>
       $.tool.register({
         name: FINISH,
@@ -171,10 +166,16 @@ export const register: Register = on => {
       const want = await $.store.get('readout-1')
       if (typeof want === 'boolean') await update($, readout, () => want)
     })
-    await quietly($, 'moving the chat left', async () => {
-      if ((await $.store.get('stage-1')) === false) return
-      const problem = await openStage($)
-      if (problem !== undefined) throw Error(problem)
+    // The time left on the usage windows counts down by itself.
+    await quietly($, 'starting the countdown', async () => {
+      const now = await $.clock.now()
+      await update($, minute, () => now)
+      if (isTicking) return
+      isTicking = true
+      $.clock.every(60_000, () => quietly($, 'the countdown', async () => {
+        const later = await $.clock.now()
+        await update($, minute, () => later)
+      }))
     })
     await update($, demo, () => null)
     await recall($)
@@ -185,6 +186,7 @@ export const register: Register = on => {
 
   on('session.measure', async ($, e, next) => {
     await quietly($, 'keeping the context size', () => keep($, e.context))
+    await quietly($, 'keeping the usage limits', () => keepLimits($, e.rateLimits))
     return next(e)
   })
 
@@ -291,25 +293,13 @@ export const register: Register = on => {
       $.clock.after(10, () => quietly($, 'the demo', () => rehearse($)))
       return { text: 'Watch the brain: about 45 seconds, from an empty chat to a full one, then on through its compactions into the night. The real figures come back after it.' }
     }
-    if (word === 'left') {
-      if (await read($, stage)) {
-        await $.ui.close({ id: PANE })
-        await update($, stage, () => false)
-        await quietly($, 'saving the layout', () => $.store.set('stage-1', false))
-        return { text: 'The chat is back in the middle. /cortex left moves it again.' }
-      }
-      const problem = await openStage($)
-      if (problem !== undefined) return { text: `The chat could not be moved left: ${problem}. A wider window may help.` }
-      await quietly($, 'saving the layout', () => $.store.set('stage-1', true))
-      return { text: 'The chat is on the left and the brain has the right side. Drag the edge between them to resize; /cortex left puts the chat back.' }
-    }
     if (word === 'readout') {
       const want = !(await read($, readout))
       await update($, readout, () => want)
       await quietly($, 'saving the readout setting', () => $.store.set('readout-1', want))
-      return { text: `The readout above the message box is ${want ? 'on' : 'off'}.` }
+      return { text: `The bar above the message box is ${want ? 'on' : 'off'}.` }
     }
-    if (word !== '') return { text: `Cortex does not know "${word}". Use /cortex for how the brain is doing, /cortex demo to see everything it does, /cortex left to move the chat or put it back, or /cortex readout to show or hide the line above the message box.` }
+    if (word !== '') return { text: `Cortex does not know "${word}". Use /cortex for how the brain is doing, /cortex demo to see everything it does, or /cortex readout to show or hide the bar above the message box.` }
     await measure($, true)
     return { text: describe(await read($, context), await read($, life), await read($, live), storyOf(await read($, story))) }
   })
@@ -331,28 +321,6 @@ export const register: Register = on => {
     )
   })
 
-  // Closing the panel by hand is an answer: it stays closed until it is asked for.
-  on('ui.close', async ($, e, next) => {
-    const done = await next(e)
-    if (e.id === PANE && e.origin.kind === 'person') {
-      await update($, stage, () => false)
-      await quietly($, 'saving the layout', () => $.store.set('stage-1', false))
-    }
-    return done
-  })
-
-  // Nothing but a key to the colors, so that the brain behind stays clear.
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
-    const now = (await read($, demo))?.live ?? (await read($, live))
-    const key = [['reading', now.read, INK.teal], ['writing', now.write, INK.magenta], ['running', now.run, INK.amber], ['web', now.web, INK.blue]] as const
-    return (
-      <Box flexDirection="row" gap={2} justifyContent="center">
-        {key.map(([name, level, color]) => <Text mono bold={level > 0} color={level > 0 ? color : INK.dim}>{name}</Text>)}
-      </Box>
-    )
-  })
-
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || !(await read($, readout))) return next(e)
     const { Box, Text } = $.ui.resolve(e)
@@ -362,13 +330,44 @@ export const register: Register = on => {
     const core = await read($, life)
     const past = acting?.story ?? storyOf(await read($, story))
     const color = now.hum < 0 ? INK.gold : now.hum > 1.5 ? INK.red : now.write > 0 ? INK.magenta : now.run > 0 ? INK.amber : now.read > 0 ? INK.teal : now.web > 0 ? INK.blue : INK.violet
+    const clock = await read($, minute)
+    const { five, week } = await read($, limits)
+    const age = skyOf(ageOf(past))
+    // A small bar for how full something is: calm, then gold, then red.
+    const meter = (name: string, percent: number | undefined, note: string, calm: `#${string}`) => {
+      const full = Math.round(Math.min(100, Math.max(0, percent ?? 0)))
+      const tone = full >= 90 ? INK.red : full >= 70 ? INK.gold : calm
+      return (
+        <Box flexDirection="row" gap={1} alignItems="center">
+          <Text mono color={INK.soft}>{name}</Text>
+          <Box width={8} height={0.3} backgroundColor={INK.line}>
+            <Box width={`${full}%`} height={0.3} backgroundColor={tone} />
+          </Box>
+          <Text mono bold color={percent === undefined ? INK.dim : tone}>{percent === undefined ? '--' : `${Math.round(percent)}%`}</Text>
+          {note === '' ? null : <Text mono color={INK.dim}>{note}</Text>}
+        </Box>
+      )
+    }
+    const usage = (name: string, limit: Limit | undefined) => {
+      if (limit === undefined) return meter(name, undefined, 'no reading yet', INK.teal)
+      // Past its reset the old figure is wrong, and the new one comes with the next answer.
+      if (limit.resetsAt !== undefined && limit.resetsAt <= clock) return meter(name, 0, 'just reset', INK.teal)
+      return meter(name, limit.percent, limit.resetsAt === undefined ? '' : `resets in ${untilOf(limit.resetsAt - clock)}`, INK.teal)
+    }
     return (
-      <Box flexDirection="row" gap={2} alignItems="center">
-        <Text mono bold color={color}>{doing(now)}</Text>
-        <Text mono color={INK.soft}>{c.percent === undefined ? 'context: waiting' : `context ${c.percent}%${c.tokens !== undefined && c.window !== undefined ? ` (${short(c.tokens)}/${short(c.window)})` : ''}`}</Text>
-        <Text mono color={INK.soft}>{`${neuronsAt(growthOf(c.percent))} neurons`}</Text>
-        <Text mono color={INK.soft}>{`${skyOf(ageOf(past))}${past.folds > 0 ? `, ${past.folds} ${past.folds === 1 ? 'memory' : 'memories'}` : ''}`}</Text>
-        <Text mono color={INK.gold}>{core.done === undefined ? `core ${Math.round(core.xp)}` : 'core complete'}</Text>
+      <Box flexDirection="column" gap={0} backgroundColor={INK.panel} borderStyle="round" borderColor={INK.line} paddingX={1}>
+        <Box flexDirection="row" flexWrap="wrap" columnGap={3} alignItems="center">
+          {usage('5h', five)}
+          {usage('week', week)}
+          {meter('context', c.percent, c.tokens !== undefined && c.window !== undefined ? `${short(c.tokens)}/${short(c.window)}` : c.percent === undefined ? 'waiting' : '', INK.violet)}
+        </Box>
+        <Box flexDirection="row" flexWrap="wrap" columnGap={3} alignItems="center">
+          <Text mono bold color={color}>{doing(now)}</Text>
+          <Text mono color={INK.soft}>{`${age}, ${past.turns} ${past.turns === 1 ? 'turn' : 'turns'}`}</Text>
+          {past.folds === 0 ? null : <Text mono color={INK.soft}>{`${past.folds} ${past.folds === 1 ? 'memory' : 'memories'}`}</Text>}
+          <Text mono color={INK.soft}>{`${neuronsAt(growthOf(c.percent))} neurons`}</Text>
+          <Text mono color={INK.gold}>{core.done === undefined ? `core ${Math.round(core.xp)}` : 'core complete'}</Text>
+        </Box>
       </Box>
     )
   })

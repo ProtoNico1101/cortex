@@ -47,11 +47,11 @@ const grow = () => mind.at(vec2(1, 0)).w
 const NEURONS = 420 // in each half; mind.ts counts with the same number
 const GOLDEN = 2.39996323
 
-// The clear side of the window: from the message box to the right edge. With the Cortex panel open
-// the chat moves left and this is wide; without it, it is the strip beside the chat.
+// The brain's side of the window: from the message box to the right edge, and at least two fifths of
+// the window. Where the chat sits in the middle, the brain stays large and passes behind its edge.
 const hasBox = () => composer.z - composer.x > 0.05
 const boxMiddle = () => (hasBox() ? (composer.x + composer.z) * 0.5 * size.x : size.x * 0.5)
-const open = () => max(size.x * (1 - (hasBox() ? composer.z : 0.6)), 260)
+const open = () => max(size.x * (1 - (hasBox() ? composer.z : 0.6)), size.x * 0.4)
 const unit = () => min(open() * 0.435, size.y * 0.365)
 const centerX = () => size.x - open() * 0.5
 const centerY = () => size.y * 0.53

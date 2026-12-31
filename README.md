@@ -2,7 +2,7 @@
 
 ![The brain growing and lighting up as Claude reads, writes, runs commands and searches](images/cortex.gif)
 
-A skin for the Claude desktop app: your chat on the left, a living AI brain on the right.
+A skin for the Claude desktop app: your chat, with a living AI brain beside it.
 
 **Your words feed it.** Send a message and gold light rises out of the message box and streams into the core.
 
@@ -19,6 +19,8 @@ A skin for the Claude desktop app: your chat on the left, a living AI brain on t
 **It wears the conversation.** The ring stands for the context: violet motes for Claude, gold ones for you. It closes as the chat fills up. The arcs are attention, looking back at older words.
 
 **It works while Claude works.** Reading lights the back teal, writing the front magenta, commands the top amber, web and connected apps the sides electric blue, with sparks shooting out and answers coming back. Helper agents circle it, and a failure sends out a red ring.
+
+**It keeps an eye on your usage.** The bar above the message box shows how much of your 5 hour and weekly limits is used and when they reset, how full the context is, what Claude is doing, and the chat's story. The figures come with Claude's answers, so use in another chat shows after the next one.
 
 **It sleeps and it feels.** Leave it alone for a minute and a half and it dreams: slow waves, pale motes rising. Click, and a ring runs through it that sets off the neurons it crosses.
 
@@ -48,13 +50,12 @@ Only one skin can dress the app at a time, so turn off any other first.
 
 - `/cortex` says how the brain is doing
 - `/cortex demo` shows its work and a long chat's whole life in about 45 seconds
-- `/cortex left` moves the chat to the left, or puts it back
-- `/cortex readout` shows or hides the line above the message box
+- `/cortex readout` shows or hides the bar above the message box
 - The speaker in the title bar turns on its quiet sounds
 
 ## Private
 
-Nothing leaves your computer. The skin reads how full the context is, the names of the tools that run and when a turn starts and ends. It keeps two small records: the core's experience, and in each chat how many turns and compactions it has had. In a chat from before this version it counts your messages once, and keeps only the number.
+Nothing leaves your computer. The skin reads how full the context and your usage limits are, the names of the tools that run and when a turn starts and ends. It keeps two small records: the core's experience, and in each chat how many turns and compactions it has had. In a chat from before this version it counts your messages once, and keeps only the number.
 
 With Reduce Motion on, and on phones, the brain is a still picture. Dark only. Best in a wide window.
 

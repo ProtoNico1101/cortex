@@ -7,7 +7,7 @@
     {
       "name": "cortex",
       "source": "./",
-      "description": "The chat on the left and a living AI brain on the right: it grows as context fills, wears the conversation as a ring, and drinks in your words from the message box."
+      "description": "A living AI brain beside your chat, and a bar with your 5 hour, weekly and context usage: it grows as context fills, wears the conversation as a ring, and drinks in your words from the message box."
     }
   ]
 }
