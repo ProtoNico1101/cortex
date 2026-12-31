@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { problems, theme } from '../hooks/look'
 import { checkColors } from '../hooks/make-colors.js'
-import { coreOf, describe, doing, growthOf, neuronsAt, NEURONS, QUIET, regionOf, short } from '../hooks/mind'
+import { ageOf, coreOf, describe, doing, growthOf, MOONS, neuronsAt, NEURONS, NEW_STORY, pack, QUIET, regionOf, short, skyOf, storyOf } from '../hooks/mind'
 import { buildScene } from '../hooks/scene'
 
 const NOW = Date.UTC(2026, 11, 30, 12)
@@ -40,13 +40,38 @@ test('words for people', () => {
   expect([950, 12_345, 999_600, 1_250_000].map(short)).toEqual(['950', '12k', '1M', '1.3M'])
   expect(doing({ ...QUIET, hum: 1 })).toBe('thinking')
   expect(doing({ ...QUIET, hum: 1, read: 1, agents: 2 })).toBe('reading + 2 helpers')
-  expect(describe({}, { xp: 3, since: NOW }, QUIET).includes('no context figure yet')).toBe(true)
+  expect(describe({}, { xp: 3, since: NOW }, QUIET, NEW_STORY).includes('no context figure yet')).toBe(true)
+  const long = describe({ percent: 9 }, { xp: 3, since: NOW }, QUIET, { turns: 1, folds: 8 })
+  expect(long.includes('1 turn,') && long.includes('8 memories folded away (6 of them in orbit)')).toBe(true)
+})
+
+test('a chat only gets older, through every hour of the sky, and a damaged story is a new one', () => {
+  const hours: string[] = []
+  let last = -1
+  for (let turns = 0; turns < 200; turns++) {
+    const a = ageOf({ turns, folds: 0 })
+    expect(a > last && a < 1).toBe(true)
+    last = a
+    if (hours.at(-1) !== skyOf(a)) hours.push(skyOf(a))
+  }
+  expect(hours).toEqual(['dawn', 'day', 'dusk', 'night', 'aurora'])
+  expect(ageOf({ turns: 5, folds: 1 }) > ageOf({ turns: 5, folds: 0 })).toBe(true)
+  for (const bad of [null, 'x', {}, { turns: -4, folds: Number.NaN }, { turns: '9' }]) expect(storyOf(bad)).toEqual(NEW_STORY)
+  expect(storyOf({ turns: 3, folds: 2 })).toEqual({ turns: 3, folds: 2 })
+})
+
+test('two numbers in one survive the 10 bits the app keeps', () => {
+  for (const top of [7, 5]) for (let whole = 0; whole < top; whole++) for (let share = 0; share <= 1; share += 0.01) {
+    const sent = (Math.round((pack(whole, share) / top) * 1023) / 1023) * top
+    expect(Math.floor(sent)).toBe(whole)
+    expect(Math.abs((sent % 1 - 0.05) / 0.85 - share) < 0.006).toBe(true)
+  }
 })
 
 test('the desktop will paint the colors and the still picture fits', () => {
   expect(problems.filter(p => p.startsWith("Desktop won't"))).toEqual([])
   expect(checkColors(theme).filter(p => p.startsWith("Desktop won't"))).toEqual([])
-  const svg = buildScene(1, 1)
+  const svg = buildScene(1, 1, 1, MOONS)
   expect(svg.length < 55_000).toBe(true)
   expect(svg.includes('NaN')).toBe(false)
 })
@@ -55,7 +80,7 @@ type On = Parameters<Extract<Parameters<typeof test>[1], (...args: never[]) => u
 const SHADER = { plugin: 'cortex', component: 'Backdrop', requestId: 'b', surface: 'desktop', props: { scene: 'cortex', plugin: 'cortex', glass: false } } as const
 
 /** Stands in for the app. `fill` is the context's percentage; `tool` answers a call. */
-function app(on: On, fill: { percent?: number }, tool: () => unknown = () => ({ result: {} })): { errors: string[]; opened: string[] } {
+function app(on: On, fill: { percent?: number; said?: number }, tool: () => unknown = () => ({ result: {} })): { errors: string[]; opened: string[] } {
   const errors: string[] = []
   const opened: string[] = []
   on('command.register', () => ({ value: { command: 'cortex' } }))
@@ -65,6 +90,8 @@ function app(on: On, fill: { percent?: number }, tool: () => unknown = () => ({ 
   on('ui.close', () => ({ value: undefined }))
   on('theme.set', () => ({ value: { isDrawn: true, requestId: 'b' } }))
   on('session.usage', () => ({ value: { startedAt: NOW, rateLimits: [], context: { window: 1_000_000, ...(fill.percent === undefined ? {} : { percent: fill.percent, tokens: fill.percent * 10_000 }) } } }) as never)
+  on('session.messages', () => ({ value: Array.from({ length: fill.said ?? 0 }, () => ({ role: 'user', text: 'hi', toolUses: [] })) }) as never)
+  on('session.compact', (_, e) => (e.instructions === 'no' ? { skip: 'no' } : { messages: e.messages }) as never)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.state', (_, e) => ({ status: e.status }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
@@ -102,7 +129,8 @@ test('a chat: words arrive, a tool lights its region, then all is quiet and the 
   await $.turn.complete({ turnId: 't', text: '', reason: 'answer' } as never)
   const after = await values()
   expect(after['hum']).toBe(0)
-  expect(after['core']! > before['core']!).toBe(true)
+  expect(after['foldsCore']! > before['foldsCore']!
+    && after['agentsAge']! > before['agentsAge']!).toBe(true)
   expect(errors).toEqual([])
 })
 
@@ -134,13 +162,13 @@ test('only a call with real reasons completes the core', async ($, on) => {
     const ui = await $.ui.mount(SHADER)
     const v = (await ui.find({ type: 'Shader' }))?.props as unknown as { values: Record<string, number> }
     await ui.unmount()
-    return v.values['core'] ?? -1
+    return ((v.values['foldsCore'] ?? -1) - 0.05) / 0.85
   }
   const call = (reasons: string) => $.tool.run({ tool: 'mcp__cortex__declare_superintelligence', reasons } as never) as Promise<{ deny?: string }>
   expect((await call('because')).deny?.includes('at least 80')).toBe(true)
   expect(await core() < 0.92).toBe(true)
   expect((await call('x'.repeat(90))).deny).toBeUndefined()
-  expect(await core()).toBe(1)
+  expect(Math.abs(await core() - 1) < 1e-9).toBe(true)
 })
 
 test('the panel opens with the chat, and /cortex left puts it away for good and brings it back', async ($, on) => {
@@ -156,4 +184,28 @@ test('the panel opens with the chat, and /cortex left puts it away for good and 
   expect(opened.length).toBe(1)
   expect((await left()).text?.includes('on the left')).toBe(true)
   expect(opened.length).toBe(2)
+})
+
+test('each compaction leaves a memory, but not a skipped, rehearsed or helper one; an older chat is counted once', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  mock.store(on)
+  const { errors } = app(on, { percent: 40, said: 12 })
+  const says = async (): Promise<string> => ((await $.command.run({ command: 'cortex', args: '' } as never)) as { text?: string }).text ?? ''
+  const start = () => $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await start()
+  expect((await says()).includes('12 turns') && (await says()).includes('Nothing folded away yet')).toBe(true)
+  const compact = (more: object) => $.session.compact({ trigger: 'auto', messages: [{ role: 'user', text: 'hi', toolUses: [] }], ...more } as never)
+  await compact({ instructions: 'no' })
+  await compact({ trigger: 'precompute' })
+  await compact({ agentId: 'a' })
+  expect((await says()).includes('Nothing folded away yet')).toBe(true)
+  await compact({})
+  await compact({})
+  await start()
+  expect((await says()).includes('12 turns') && (await says()).includes('2 memories folded away, in orbit')).toBe(true)
+  const ui = await $.ui.mount(SHADER)
+  const v = (await ui.find({ type: 'Shader' }))?.props as unknown as { values: Record<string, number> }
+  await ui.unmount()
+  expect(Math.floor(v.values['foldsCore'] ?? 0)).toBe(2)
+  expect(errors).toEqual([])
 })
