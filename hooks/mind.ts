@@ -1,5 +1,5 @@
 // The rules of the brain, with nothing of the app in them.
-import type { Context, Life, Live, Region, Story } from '../types'
+import type { Context, Life, Limit, Limits, Live, Region, Story } from '../types'
 
 export const REGIONS: readonly Region[] = ['read', 'write', 'run', 'web']
 export const QUIET: Live = { read: 0, write: 0, run: 0, web: 0, hum: 0, agents: 0 }
@@ -50,6 +50,27 @@ export function ageOf(story: Story): number {
 /** The hour in the brain's sky. brain.ts fades between these at about the same ages. */
 export function skyOf(age: number): string {
   return age < 0.12 ? 'dawn' : age < 0.4 ? 'day' : age < 0.7 ? 'dusk' : age < 0.87 ? 'night' : 'aurora'
+}
+
+/** The plan's 5 hour and weekly windows, from what the last answer reported. Any other window is left out. */
+export function limitsOf(given: readonly { kind: string; percentUsed: number; resetsAt?: string }[]): Limits {
+  const one = (kind: string): Limit | undefined => {
+    const found = given.find(l => l.kind === kind)
+    if (found === undefined || !Number.isFinite(found.percentUsed)) return undefined
+    const at = Date.parse(found.resetsAt ?? '')
+    return { percent: found.percentUsed, ...(Number.isFinite(at) ? { resetsAt: at } : {}) }
+  }
+  const five = one('five_hour')
+  const week = one('seven_day')
+  return { ...(five === undefined ? {} : { five }), ...(week === undefined ? {} : { week }) }
+}
+
+/** Time left in short: 12m, 2h 05m, 3d 4h. */
+export function untilOf(ms: number): string {
+  const m = Math.max(1, Math.ceil(ms / 60_000))
+  if (m < 60) return `${m}m`
+  const h = Math.floor(m / 60)
+  return h < 24 ? `${h}h ${String(m % 60).padStart(2, '0')}m` : `${Math.floor(h / 24)}d ${h % 24}h`
 }
 
 export const MOONS = 6 // brain.ts draws this many memories at most

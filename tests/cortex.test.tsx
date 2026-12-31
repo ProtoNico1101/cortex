@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 import { problems, theme } from '../hooks/look'
 import { checkColors } from '../hooks/make-colors.js'
-import { ageOf, coreOf, describe, doing, growthOf, MOONS, neuronsAt, NEURONS, NEW_STORY, pack, QUIET, regionOf, short, skyOf, storyOf } from '../hooks/mind'
+import { ageOf, coreOf, describe, doing, growthOf, MOONS, neuronsAt, NEURONS, NEW_STORY, pack, QUIET, regionOf, short, skyOf, storyOf, untilOf } from '../hooks/mind'
 import { buildScene } from '../hooks/scene'
 
 const NOW = Date.UTC(2026, 11, 30, 12)
@@ -38,6 +38,7 @@ test('the core always grows and never finishes by itself', () => {
 
 test('words for people', () => {
   expect([950, 12_345, 999_600, 1_250_000].map(short)).toEqual(['950', '12k', '1M', '1.3M'])
+  expect([1, 60_000, 3_600_000, 86_399_999, 90_000_000].map(untilOf)).toEqual(['1m', '1m', '1h 00m', '1d 0h', '1d 1h'])
   expect(doing({ ...QUIET, hum: 1 })).toBe('thinking')
   expect(doing({ ...QUIET, hum: 1, read: 1, agents: 2 })).toBe('reading + 2 helpers')
   expect(describe({}, { xp: 3, since: NOW }, QUIET, NEW_STORY).includes('no context figure yet')).toBe(true)
@@ -77,10 +78,11 @@ test('the desktop will paint the colors and the still picture fits', () => {
 })
 
 type On = Parameters<Extract<Parameters<typeof test>[1], (...args: never[]) => unknown>>[1]
+const BAR = { plugin: 'cortex', component: 'AbovePrompt', requestId: 'a', surface: 'desktop', props: { hasSurvey: false, isCollapsed: false, isWorking: true } } as never
 const SHADER = { plugin: 'cortex', component: 'Backdrop', requestId: 'b', surface: 'desktop', props: { scene: 'cortex', plugin: 'cortex', glass: false } } as const
 
 /** Stands in for the app. `fill` is the context's percentage; `tool` answers a call. */
-function app(on: On, fill: { percent?: number; said?: number }, tool: () => unknown = () => ({ result: {} })): { errors: string[]; opened: string[] } {
+function app(on: On, fill: { percent?: number; said?: number; limits?: readonly unknown[] }, tool: () => unknown = () => ({ result: {} })): { errors: string[]; opened: string[] } {
   const errors: string[] = []
   const opened: string[] = []
   on('command.register', () => ({ value: { command: 'cortex' } }))
@@ -89,11 +91,12 @@ function app(on: On, fill: { percent?: number; said?: number }, tool: () => unkn
   on('ui.open', (_, e) => { opened.push(`${e.id} ${String(e.backgroundColor)}`); return { value: { isPlaced: true } } })
   on('ui.close', () => ({ value: undefined }))
   on('theme.set', () => ({ value: { isDrawn: true, requestId: 'b' } }))
-  on('session.usage', () => ({ value: { startedAt: NOW, rateLimits: [], context: { window: 1_000_000, ...(fill.percent === undefined ? {} : { percent: fill.percent, tokens: fill.percent * 10_000 }) } } }) as never)
+  on('session.usage', () => ({ value: { startedAt: NOW, rateLimits: fill.limits ?? [], context: { window: 1_000_000, ...(fill.percent === undefined ? {} : { percent: fill.percent, tokens: fill.percent * 10_000 }) } } }) as never)
   on('session.messages', () => ({ value: Array.from({ length: fill.said ?? 0 }, () => ({ role: 'user', text: 'hi', toolUses: [] })) }) as never)
   on('session.compact', (_, e) => (e.instructions === 'no' ? { skip: 'no' } : { messages: e.messages }) as never)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.state', (_, e) => ({ status: e.status }))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
   on('tool.call', () => tool() as never)
@@ -141,14 +144,13 @@ test('a refused tool shows red, and a Stop leaves nothing glowing', async ($, on
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.turn.start({ text: '', turnId: 't' })
   await $.tool.call({ tool: 'Read', file_path: '/x' })
-  const band = { plugin: 'cortex', component: 'AbovePrompt', requestId: 'a', surface: 'desktop', props: { hasSurvey: false, isCollapsed: false, isWorking: true } } as never
-  let ui = await $.ui.mount(band)
+  let ui = await $.ui.mount(BAR)
   expect(await ui.find({ type: 'Text', text: /something failed/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /context: waiting/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^waiting$/ })).toBeDefined()
   await ui.unmount()
   await clock.advance(4000)
   await $.session.state({ status: 'idle' })
-  ui = await $.ui.mount(band)
+  ui = await $.ui.mount(BAR)
   expect(await ui.find({ type: 'Text', text: /resting/ })).toBeDefined()
   await ui.unmount()
 })
@@ -171,19 +173,32 @@ test('only a call with real reasons completes the core', async ($, on) => {
   expect(Math.abs(await core() - 1) < 1e-9).toBe(true)
 })
 
-test('the panel opens with the chat, and /cortex left puts it away for good and brings it back', async ($, on) => {
-  mock.clock(on, { now: NOW })
+test('the bar shows the usage windows, counts down, and drops a figure past its reset; no panel opens', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
   mock.store(on)
-  const { opened } = app(on, {})
-  const start = () => $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await start()
-  expect(opened).toEqual(['cortex transparent'])
-  const left = () => $.command.run({ command: 'cortex', args: 'left' } as never) as Promise<{ text?: string }>
-  expect((await left()).text?.includes('back in the middle')).toBe(true)
-  await start()
-  expect(opened.length).toBe(1)
-  expect((await left()).text?.includes('on the left')).toBe(true)
-  expect(opened.length).toBe(2)
+  const fill: Parameters<typeof app>[1] = { percent: 40, limits: [] }
+  const { errors, opened } = app(on, fill)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const has = async (text: RegExp): Promise<boolean> => {
+    const ui = await $.ui.mount(BAR)
+    const found = await ui.find({ type: 'Text', text })
+    await ui.unmount()
+    return found !== undefined
+  }
+  expect(await has(/no reading yet/)).toBe(true)
+  const iso = (ms: number) => new Date(NOW + ms).toISOString()
+  const rateLimits = [{ kind: 'five_hour', percentUsed: 73.4, resetsAt: iso(125 * 60_000) }, { kind: 'seven_day', percentUsed: 12, resetsAt: iso(76 * 3_600_000) }]
+  await $.session.measure({ context: { window: 1_000_000, percent: 40, tokens: 400_000 }, rateLimits, changed: ['rateLimits'] } as never)
+  expect(await has(/^73%$/) && await has(/resets in 2h 05m/) && await has(/^12%$/) && await has(/resets in 3d 4h/) && await has(/400k\/1M/)).toBe(true)
+  await clock.advance(60 * 60_000)
+  expect(await has(/resets in 1h 05m/)).toBe(true)
+  // A session with no reading of its own keeps the last one.
+  await $.session.measure({ context: { window: 1_000_000, percent: 40, tokens: 400_000 }, rateLimits: [], changed: ['context'] } as never)
+  expect(await has(/^73%$/)).toBe(true)
+  await clock.advance(66 * 60_000)
+  expect(await has(/just reset/) && !(await has(/^73%$/))).toBe(true)
+  expect(opened).toEqual([])
+  expect(errors).toEqual([])
 })
 
 test('each compaction leaves a memory, but not a skipped, rehearsed or helper one; an older chat is counted once', async ($, on) => {
