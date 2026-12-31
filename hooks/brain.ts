@@ -106,11 +106,12 @@ const heatAt = (x: number, y: number, z: number) => {
   const wr = front * set.write
   const rd = back * set.read
   const rn = middle * smoothstep(0.02, 0.32, y) * set.run
-  const wb = (1 - back) * (1 - front * 0.6) * smoothstep(0.02, -0.22, y) * set.web
+  const wb = (1 - back) * (1 - front * 0.6) * smoothstep(0.16, -0.12, y) * set.web
+  // The web's blue is brighter than the rest, since the brain under it is nearly blue itself.
   return {
-    r: wr * 1 + rd * 0.05 + rn * 1 + wb * 0.16,
-    g: wr * 0.16 + rd * 0.95 + rn * 0.58 + wb * 0.5,
-    b: wr * 0.72 + rd * 0.74 + rn * 0.1 + wb * 1,
+    r: wr * 1 + rd * 0.05 + rn * 1 + wb * 0.1,
+    g: wr * 0.16 + rd * 0.95 + rn * 0.58 + wb * 1.05,
+    b: wr * 0.72 + rd * 0.74 + rn * 0.1 + wb * 1.7,
     all: max(max(wr, rd), max(rn, wb)),
   }
 }
@@ -482,6 +483,42 @@ const nerves = shapes(
   },
 )
 
+// The web: sparks shoot out from the sides of the brain, and answers come back in, paler.
+const SIGNALS = 150
+const signals = shapes(
+  { count: 6, instances: SIGNALS, cover: 0.12, blend: 'add' },
+  (v, i) => {
+    const h = i % 2 === 0 ? -1 : 1
+    const isAnswer = i % 3 === 0
+    const t = fract(fract(i * 0.618034) + time * (0.42 + 0.2 * fract(i * 0.4142)))
+    const spread = (fract(i * 0.7549) - 0.5) * 2.4
+    const drop = 0.06 - 0.36 * fract(i * 0.5698)
+    // How far out it is: quick at first, slower as it goes.
+    const outAt = (u: number) => (isAnswer ? (1 - u) * (1 - u) : 1 - (1 - u) * (1 - u))
+    const head = outAt(t)
+    const tail = outAt(max(t - 0.12, 0))
+    const place = (far: number) => screen(h * (0.5 + 0.85 * far) * cos(spread * 0.6), drop * (1 + 1.5 * far), sin(spread * 0.6) * (0.75 + 0.75 * far), swell())
+    const a = place(tail)
+    const b = place(head)
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    const len = max(sqrt(dx * dx + dy * dy), 0.01)
+    const along = right(v)
+    const side = top(v) * 2 - 1
+    const wide = (3.6 + 3.6 * fract(i * 0.271)) * unit() / 340
+    const near = 0.35 + 0.65 * smoothstep(-1, 0.8, b.z)
+    return {
+      at: spot(mix(a.x, b.x, along) - (dy / len) * side * wide, mix(a.y, b.y, along) + (dx / len) * side * wide),
+      a: vec4(along, side, set.web * near * smoothstep(0, 0.12, t) * (1 - smoothstep(0.65, 1, t)), isAnswer ? 1 : 0),
+      hide: set.web < 0.02,
+    }
+  },
+  s => {
+    const k = s.a.x * s.a.x * (1 - smoothstep(0.1, 1, abs(s.a.y))) * s.a.z * 2.2
+    return vec4(k * mix(0.2, 0.75, s.a.w), k * mix(0.75, 0.95, s.a.w), k, 0)
+  },
+)
+
 // Each helper agent is a small cluster going round the brain, tied to it by a beam of dots.
 const PER = 26
 const helpers = shapes(
@@ -771,4 +808,4 @@ const heart = shapes(
   },
 )
 
-export default shader({ fps: 60, passes: [mind, aurora, space, stars, falling, ripples, skin, nerves, threads, neurons, ring, attention, helpers, memories, voice, reply, dreams, heart] })
+export default shader({ fps: 60, passes: [mind, aurora, space, stars, falling, ripples, skin, nerves, threads, neurons, ring, attention, signals, helpers, memories, voice, reply, dreams, heart] })

@@ -18,7 +18,7 @@ A skin for the Claude desktop app: your chat on the left, a living AI brain on t
 
 **It wears the conversation.** The ring stands for the context: violet motes for Claude, gold ones for you. It closes as the chat fills up. The arcs are attention, looking back at older words.
 
-**It works while Claude works.** Reading lights the back teal, writing the front magenta, commands the top amber, web and connected apps the sides blue. Helper agents circle it, and a failure sends out a red ring.
+**It works while Claude works.** Reading lights the back teal, writing the front magenta, commands the top amber, web and connected apps the sides electric blue, with sparks shooting out and answers coming back. Helper agents circle it, and a failure sends out a red ring.
 
 **It sleeps and it feels.** Leave it alone for a minute and a half and it dreams: slow waves, pale motes rising. Click, and a ring runs through it that sets off the neurons it crosses.
 
