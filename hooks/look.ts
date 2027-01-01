@@ -1,7 +1,7 @@
-import type { ThemeMessageRule, ThemeSetArgs, ThemeSound, ThemeStyle } from 'claude-code'
+import type { ThemeColors, ThemeMessageRule, ThemeSetArgs, ThemeSound, ThemeStyle } from 'claude-code'
 
 import { MINE, myCard, yourCard, YOURS } from './cards'
-import { makeColors } from './make-colors.js'
+import { checkColors, makeColors } from './make-colors.js'
 
 export const SCENE = 'cortex'
 export const INK = {
@@ -9,7 +9,7 @@ export const INK = {
   text: '#ece8ff', soft: '#b9b2dc', dim: '#8f87b8', line: '#3a3168', panel: '#0a0719',
 } as const
 
-export const { theme, problems } = makeColors({
+const { theme: made } = makeColors({
   label: 'Cortex',
   only: 'dark',
   roles: { accent: '#8b78ff', danger: '#ff5d73', success: '#3ddcae', warning: '#ffb347', pro: '#ff6ac6' },
@@ -27,6 +27,19 @@ export const { theme, problems } = makeColors({
     },
   },
 })
+
+// The fills color the app's small marks, such as the dots beside chats. makeColors darkens them,
+// so they take the brain's own colors here, with dark words on top. The violet deepens under the
+// pointer, because a switch's pale knob sits on it and a skin can't color the knob.
+const NEON = {
+  'role-accent-fill': INK.violet, 'role-accent-fill-hover': '#927dff', 'role-accent-on': '#07050f',
+  'role-success-fill': INK.teal, 'role-success-fill-hover': '#6ff0df', 'role-success-on': '#07050f',
+  'role-warning-fill': INK.gold, 'role-warning-fill-hover': '#ffd88c', 'role-warning-on': '#07050f',
+  'role-danger-fill': INK.red, 'role-danger-fill-hover': '#ff8d99', 'role-danger-on': '#07050f',
+} as const
+
+export const theme: ThemeColors = { ...made, inputs: { ...made.inputs, dark: { ...made.inputs.dark, ...NEON } } }
+export const problems = checkColors(theme)
 
 const card: ThemeMessageRule = { color: INK.text, padding: 14, paddingX: 22 }
 
