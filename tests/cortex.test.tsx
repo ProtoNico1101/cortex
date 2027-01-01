@@ -1,7 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { problems, theme } from '../hooks/look'
-import { checkColors } from '../hooks/make-colors.js'
+import { INK, problems, theme } from '../hooks/look'
 import { ageOf, coreOf, describe, doing, growthOf, MOONS, neuronsAt, NEURONS, NEW_STORY, pack, QUIET, regionOf, short, skyOf, storyOf, untilOf } from '../hooks/mind'
 import { buildScene } from '../hooks/scene'
 
@@ -69,9 +68,15 @@ test('two numbers in one survive the 10 bits the app keeps', () => {
   }
 })
 
+test('the small dots are as bright as the brain, and words on those colors stay readable', () => {
+  const dark = theme.inputs.dark ?? {}
+  expect([dark['role-accent-fill'], dark['role-success-fill'], dark['role-warning-fill'], dark['role-danger-fill']])
+    .toEqual([INK.violet, INK.teal, INK.gold, INK.red])
+  expect(problems.filter(p => /^on-(accent|success|warning|danger) /.test(p))).toEqual([])
+})
+
 test('the desktop will paint the colors and the still picture fits', () => {
   expect(problems.filter(p => p.startsWith("Desktop won't"))).toEqual([])
-  expect(checkColors(theme).filter(p => p.startsWith("Desktop won't"))).toEqual([])
   const svg = buildScene(1, 1, 1, MOONS)
   expect(svg.length < 55_000).toBe(true)
   expect(svg.includes('NaN')).toBe(false)
